@@ -51,6 +51,7 @@ from .log import debug
 from .log import is_logging_configured
 from .log import logger
 from .prefork import fork_processes
+from .uploads import UploadRegistry
 
 __all__ = ["FTPServer", "ThreadedFTPServer"]
 _BSD = "bsd" in sys.platform
@@ -106,6 +107,7 @@ class FTPServer(Acceptor):
         self.handler = handler
         self.backlog = backlog
         self.ip_map = []
+        self.upload_registry = UploadRegistry()
         # in case of FTPS class not properly configured we want errors
         # to be raised here rather than later, when client connects
         if hasattr(handler, "get_ssl_context"):

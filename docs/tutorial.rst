@@ -467,6 +467,38 @@ subclassing:
     if __name__ == "__main__":
         main()
 
+Isolated uploads
+================
+
+``FTPHandler`` can quarantine uploads so that clients never see
+partially written or unvalidated files in the destination directory.
+Set a validator; it receives a read-only binary file object and the
+client-visible target path:
+
+.. code-block:: python
+
+    from pyftpdlib.handlers import FTPHandler
+
+
+    def validate_rule(content, target):
+        data = content.read()
+        return b"rule" in data
+
+
+    class MyHandler(FTPHandler):
+        upload_validator = staticmethod(validate_rule)
+        max_upload_size = 10 * 1024 * 1024
+
+
+The upload is written to a private file in the destination directory.
+After the data connection ends normally, the validator runs.  The
+destination is atomically replaced only if validation succeeds and its
+version did not change during the upload.  A rejected upload, failed
+write, ``ABOR``, control-channel disconnect or validator exception leaves
+the old destination intact and removes the private file.  ``APPE`` and
+non-zero ``REST`` uploads are rejected because they cannot be published
+atomically.
+
 Throttle bandwidth
 ==================
 

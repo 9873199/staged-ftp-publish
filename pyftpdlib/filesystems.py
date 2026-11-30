@@ -260,6 +260,10 @@ class AbstractedFS:
         """Rename the specified src file to the dst filename."""
         os.rename(src, dst)
 
+    def replace(self, src, dst):
+        """Atomically replace dst with src."""
+        os.replace(src, dst)
+
     def chmod(self, path, mode):
         """Change file/directory mode."""
         if not hasattr(os, "chmod"):

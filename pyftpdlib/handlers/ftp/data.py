@@ -12,6 +12,7 @@ import traceback
 from pyftpdlib.exceptions import _FileReadWriteError
 from pyftpdlib.exceptions import _GiveUpOnSendfile
 from pyftpdlib.exceptions import _RetryError
+from pyftpdlib.exceptions import _UploadLimitExceeded
 from pyftpdlib.ioloop import _ERRNOS_DISCONNECTED
 from pyftpdlib.ioloop import _ERRNOS_RETRY
 from pyftpdlib.ioloop import AsyncChat
@@ -53,6 +54,7 @@ class DTPHandler(AsyncChat):
         """
         self.cmd_channel = cmd_channel
         self.file_obj = None
+        self.upload_context = None
         self.receive = False
         self.transfer_finished = False
         self.tot_bytes_sent = 0
@@ -285,10 +287,27 @@ class DTPHandler(AsyncChat):
                 return
             if self._data_wrapper is not None:
                 chunk = self._data_wrapper(chunk)
+            context = self.upload_context
+            limit_exceeded = False
+            if context is not None and context.max_size is not None:
+                remaining = context.max_size - context.written_bytes
+                if remaining <= 0:
+                    limit_exceeded = True
+                    chunk = b""
+                elif len(chunk) > remaining:
+                    chunk = chunk[:remaining]
+                    limit_exceeded = True
             try:
-                self.file_obj.write(chunk)
+                written = self.file_obj.write(chunk) if chunk else 0
             except OSError as err:
                 raise _FileReadWriteError(err) from err
+            else:
+                if context is not None:
+                    if written is None:
+                        written = len(chunk)
+                    context.written_bytes += written
+                if limit_exceeded:
+                    raise _UploadLimitExceeded
 
     handle_read_event = handle_read  # small speedup
 
@@ -316,6 +335,8 @@ class DTPHandler(AsyncChat):
         if self.get_transmitted_bytes() > self._lastdata:
             self._lastdata = self.get_transmitted_bytes()
         else:
+            if self.upload_context is not None:
+                self.upload_context.aborted = True
             msg = "Data connection timed out."
             self._resp = ("421 " + msg, logger.info)
             self.close()
@@ -323,8 +344,15 @@ class DTPHandler(AsyncChat):
 
     def handle_error(self):
         """Called when an exception is raised and not otherwise handled."""
+        context = self.upload_context
+        if context is not None:
+            context.aborted = True
+        limit_exceeded = False
         try:
             raise  # noqa: PLE0704
+        except _UploadLimitExceeded:
+            limit_exceeded = True
+            error = "Upload exceeds the maximum allowed size"
         # an error could occur in case we fail reading / writing
         # from / to file (e.g. file system gets full)
         except _FileReadWriteError as err:
@@ -335,7 +363,16 @@ class DTPHandler(AsyncChat):
             self.log_exception(self)
             error = "Internal error"
         try:
-            self._resp = (f"426 {error}; transfer aborted.", logger.warning)
+            if limit_exceeded:
+                self._resp = (
+                    f"552 {error}; transfer aborted.",
+                    logger.warning,
+                )
+            else:
+                self._resp = (
+                    f"426 {error}; transfer aborted.",
+                    logger.warning,
+                )
             self.close()
         except Exception:
             logger.critical(traceback.format_exc())
@@ -384,23 +421,43 @@ class DTPHandler(AsyncChat):
             if self.file_obj is not None and not self.file_obj.closed:
                 self.file_obj.close()
 
+            context = self.upload_context
+            published = False
+            if context is not None:
+                published, response = self.cmd_channel._finish_isolated_upload(
+                    context,
+                    transfer_finished=self.transfer_finished,
+                    response=self._resp,
+                )
+                self._resp = response
+
             if self._resp:
                 self.cmd_channel.respond(self._resp[0], logfun=self._resp[1])
 
             if self._idler is not None and not self._idler.cancelled:
                 self._idler.cancel()
             if self.file_obj is not None:
-                filename = self.file_obj.name
+                if context is not None:
+                    filename = context.target_path
+                    completed = published
+                else:
+                    filename = self.file_obj.name
+                    completed = self.transfer_finished
                 elapsed_time = round(self.get_elapsed_time(), 3)
                 self.cmd_channel.log_transfer(
                     cmd=self.cmd,
-                    filename=self.file_obj.name,
+                    filename=filename,
                     receive=self.receive,
-                    completed=self.transfer_finished,
+                    completed=completed,
                     elapsed=elapsed_time,
                     bytes=self.get_transmitted_bytes(),
                 )
-                if self.transfer_finished:
+                if context is not None:
+                    if published:
+                        self.cmd_channel.on_file_received(filename)
+                    else:
+                        self.cmd_channel.on_incomplete_file_received(filename)
+                elif self.transfer_finished:
                     if self.receive:
                         self.cmd_channel.on_file_received(filename)
                     else:

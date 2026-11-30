@@ -280,6 +280,11 @@ def reset_server_opts():
         klass.unicode_errors = "replace"
         klass.use_gmt_times = True
         klass.use_sendfile = hasattr(os, "sendfile")
+        klass.quarantine_uploads = False
+        klass.upload_validator = None
+        klass.max_upload_size = None
+        klass.upload_temp_prefix = ".pyftpdlib-upload-"
+        klass.upload_policy = None
         klass.ac_in_buffer_size = 4096
         klass.ac_out_buffer_size = 4096
         klass.encoding = "utf8"

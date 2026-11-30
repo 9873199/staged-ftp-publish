@@ -34,6 +34,8 @@ Modules and classes hierarchy
   pyftpdlib.servers.FTPServer
   pyftpdlib.servers.MultiprocessFTPServer
   pyftpdlib.servers.ThreadedFTPServer
+  pyftpdlib.uploads.IsolatedUploadPolicy
+  pyftpdlib.uploads.UploadRegistry
 
 Users
 =====
@@ -223,6 +225,55 @@ Control connection
 
     *New in version 0.7.0*
 
+  .. data:: quarantine_uploads
+
+    When ``True``, uploads are written to a private temporary file in the
+    destination directory and published atomically only after
+    :data:`upload_validator` accepts them.  Temporary files use
+    :data:`upload_temp_prefix`, are hidden from directory listings and
+    cannot be accessed with FTP commands while the upload is running.
+    The destination version is checked again immediately before
+    publication; if another session or process changed the destination
+    during the upload, publication is rejected with a ``450`` reply and
+    the existing destination is left untouched.  ``APPE`` and resumed
+    ``STOR`` commands (non-zero ``REST``) are rejected while this policy
+    is active.  Default: ``False``.
+
+    Setting :data:`upload_validator` or :data:`upload_policy` also enables
+    the policy, so ``quarantine_uploads`` may be omitted.
+
+  .. data:: upload_validator
+
+    A callable invoked after the data connection ends normally and before
+    the final ``226`` reply is sent.  It is called as
+    ``upload_validator(content, target)``.  ``content`` is a read-only
+    binary file object positioned at the beginning of the staged data;
+    ``target`` is the client-visible logical destination path (for example
+    ``"/rules.txt"``).  Return a truthy value to accept the upload.
+    Returning a false value, or raising an exception, rejects it.  The
+    original destination remains unchanged and the staged data is removed
+    on rejection.  Default: ``None``.
+
+  .. data:: max_upload_size
+
+    Maximum number of bytes that may be written to a staged upload, or
+    ``None`` for no limit.  Exceeding the limit aborts the transfer with
+    a ``552`` reply and removes the staged data.  Default: ``None``.
+
+  .. data:: upload_temp_prefix
+
+    Prefix used for names of private staging files.  Names with this
+    prefix are reserved while the policy is active and are filtered from
+    ``LIST``, ``NLST``, ``MLSD`` and ``STAT`` output.  Default:
+    ``".pyftpdlib-upload-"``.
+
+  .. data:: upload_policy
+
+    An optional :class:`pyftpdlib.uploads.IsolatedUploadPolicy` instance,
+    or any object exposing ``validator`` and optional ``max_size`` and
+    ``temp_prefix`` attributes.  This is an alternative to configuring
+    the individual attributes above.  Default: ``None``.
+
   .. data:: encoding
 
     The encoding used for client / server communication. Defaults to
@@ -280,7 +331,9 @@ Control connection
   .. method:: on_file_received(file)
 
     Called when a file has been successfully received. ``file`` is the
-    absolute path of that file.
+    absolute path of that file.  When ``quarantine_uploads`` is enabled
+    this callback runs only after the staged upload has been atomically
+    published and the ``226`` reply has been queued.
 
   .. method:: on_incomplete_file_sent(file)
 
@@ -436,6 +489,23 @@ Server (acceptor)
     until it does.
 
     *Changed in version 1.0.0: ``map`` and ``ignore_all`` parameters were removed.*
+
+Isolated uploads
+================
+
+.. class:: pyftpdlib.uploads.IsolatedUploadPolicy(validator, *, max_size=None, temp_prefix='.pyftpdlib-upload-')
+
+  A reusable validation policy for ``FTPHandler.upload_policy``.
+  ``validator(content, target)`` receives a read-only binary file object
+  and the client-visible logical target path; return a truthy value to
+  accept.  ``max_size`` optionally limits bytes written to the staged
+  file.  ``temp_prefix`` is the reserved staging-file prefix.
+
+.. class:: pyftpdlib.uploads.UploadRegistry()
+
+  Server-scoped registry used to reserve staging paths and maintain
+  independent per-target publication locks.  A registry is created
+  automatically for every :class:`pyftpdlib.servers.FTPServer` instance.
 
 Filesystem
 ==========

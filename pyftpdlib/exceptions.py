@@ -30,6 +30,10 @@ class _FileReadWriteError(OSError):
     """Exception raised when reading or writing a file during a transfer."""
 
 
+class _UploadLimitExceeded(Exception):
+    """Raised when a staged upload exceeds its configured size limit."""
+
+
 class _GiveUpOnSendfile(Exception):
     """Exception raised in case use of sendfile() fails on first try,
     in which case send() will be used.

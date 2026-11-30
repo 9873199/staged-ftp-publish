@@ -2,6 +2,8 @@
 # Use of this source code is governed by MIT license that can be
 # found in the LICENSE file.
 
+from pyftpdlib.uploads import IsolatedUploadPolicy  # noqa: F401
+
 from .ftp.control import FTPHandler  # noqa: F401
 from .ftp.data import DTPHandler  # noqa: F401
 from .ftp.data import ThrottledDTPHandler  # noqa: F401

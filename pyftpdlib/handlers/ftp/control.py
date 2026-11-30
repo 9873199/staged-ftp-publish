@@ -5,6 +5,7 @@
 import asynchat
 import errno
 import glob
+import inspect
 import logging
 import os
 import socket
@@ -28,6 +29,11 @@ from pyftpdlib.filesystems import AbstractedFS
 from pyftpdlib.ioloop import AsyncChat
 from pyftpdlib.log import debug
 from pyftpdlib.log import logger
+from pyftpdlib.uploads import IsolatedUploadPolicy
+from pyftpdlib.uploads import UploadConflict
+from pyftpdlib.uploads import UploadContext
+from pyftpdlib.uploads import UploadRegistry
+from pyftpdlib.uploads import UploadRejected
 from pyftpdlib.utils import has_dualstack_ipv6
 from pyftpdlib.utils import is_ssl_sock
 from pyftpdlib.utils import strerror
@@ -440,6 +446,11 @@ class FTPHandler(AsyncChat):
     tcp_no_delay = hasattr(socket, "TCP_NODELAY")
     encoding = "utf8"
     unicode_errors = "replace"
+    quarantine_uploads = False
+    upload_validator = None
+    max_upload_size = None
+    upload_temp_prefix = ".pyftpdlib-upload-"
+    upload_policy = None
     log_prefix = "%(remote_ip)s:%(remote_port)s-[%(username)s]"
     auth_failed_timeout = 3
 
@@ -477,6 +488,7 @@ class FTPHandler(AsyncChat):
         self._extra_feats = []
         self._current_facts = ["type", "perm", "size", "modify"]
         self._rnfr = None
+        self._isolated_upload = None
         self._idler = None
         self._log_debug = (
             logging.getLogger("pyftpdlib").getEffectiveLevel() <= logging.DEBUG
@@ -785,6 +797,11 @@ class FTPHandler(AsyncChat):
                     self.respond(f"550 {msg}.")
                     self.log_cmd(cmd, arg, 550, msg)
                     return
+                if self._is_isolated_path(arg):
+                    msg = "Path is reserved for an isolated upload."
+                    self.respond("550 " + msg)
+                    self.log_cmd(cmd, arg, 550, msg)
+                    return
 
             # check permission
             perm = self.proto_cmds[cmd]["perm"]
@@ -827,6 +844,10 @@ class FTPHandler(AsyncChat):
         """Close the current channel disconnecting the client."""
         debug("call: close()", inst=self)
         if not self._closed:
+            context = self._isolated_upload
+            if context is not None:
+                context.aborted = True
+
             AsyncChat.close(self)
 
             self._shutdown_connecting_dtp()
@@ -846,6 +867,9 @@ class FTPHandler(AsyncChat):
 
             del self._out_dtp_queue
             del self._in_dtp_queue
+
+            if context is not None:
+                self._cleanup_isolated_upload(context)
 
             if self._idler is not None and not self._idler.cancelled:
                 self._idler.cancel()
@@ -968,8 +992,13 @@ class FTPHandler(AsyncChat):
 
         # check for data to receive
         elif self._in_dtp_queue is not None:
-            file, cmd = self._in_dtp_queue
+            file, cmd = self._in_dtp_queue[:2]
+            context = (
+                self._in_dtp_queue[2] if len(self._in_dtp_queue) > 2 else None
+            )
             self.data_channel.file_obj = file
+            if context is not None:
+                self.data_channel.upload_context = context
             self._in_dtp_queue = None
             self.data_channel.enable_receiving(self._current_type, cmd)
 
@@ -1044,6 +1073,9 @@ class FTPHandler(AsyncChat):
         """Flush account information by clearing attributes that need
         to be reset on a REIN or new USER command.
         """
+        context = self._isolated_upload
+        if context is not None:
+            context.aborted = True
         self._shutdown_connecting_dtp()
         # if there's a transfer in progress RFC-959 states we are
         # supposed to let it finish
@@ -1051,6 +1083,17 @@ class FTPHandler(AsyncChat):
             if not self.data_channel.transfer_in_progress():
                 self.data_channel.close()
                 self.data_channel = None
+        if (
+            context is not None
+            and self.data_channel is None
+            and self._in_dtp_queue is not None
+        ):
+            file = self._in_dtp_queue[0]
+            self._in_dtp_queue = None
+            if file is not None and not file.closed:
+                file.close()
+        if context is not None and context.cleanup_done:
+            context = None
 
         username = self.username
         if self.authenticated and username:
@@ -1065,6 +1108,8 @@ class FTPHandler(AsyncChat):
         self._in_dtp_queue = None
         self._rnfr = None
         self._out_dtp_queue = None
+        if context is not None:
+            self._cleanup_isolated_upload(context)
 
     def run_as_current_user(self, function, *args, **kwargs):
         """Execute a function impersonating the current logged-in user."""
@@ -1073,6 +1118,264 @@ class FTPHandler(AsyncChat):
             return function(*args, **kwargs)
         finally:
             self.authorizer.terminate_impersonation(self.username)
+
+    # --- isolated uploads
+
+    def _upload_policy_settings(self):
+        """Return (validator, max_size, temp_prefix) or None if disabled."""
+        policy = getattr(self, "upload_policy", None)
+        if policy is not None:
+            if isinstance(policy, IsolatedUploadPolicy):
+                return (
+                    policy.validate,
+                    policy.max_size,
+                    policy.temp_prefix,
+                )
+            validator = getattr(policy, "validator", None)
+            if validator is None:
+                validator = getattr(policy, "validate", None)
+            if validator is None and callable(policy):
+                validator = policy
+            max_size = getattr(policy, "max_size", None)
+            temp_prefix = getattr(
+                policy, "temp_prefix", self.upload_temp_prefix
+            )
+            return validator, max_size, temp_prefix
+
+        if not self.quarantine_uploads and self.upload_validator is None:
+            return None
+        return (
+            self.upload_validator,
+            self.max_upload_size,
+            self.upload_temp_prefix,
+        )
+
+    def _upload_registry(self):
+        registry = getattr(self.server, "upload_registry", None)
+        if registry is None:
+            registry = UploadRegistry()
+            self.server.upload_registry = registry
+        return registry
+
+    def _temp_prefix(self, settings):
+        return os.path.basename(settings[2] or ".pyftpdlib-upload-")
+
+    def _is_isolated_path(self, path):
+        """Whether path names staging data or another upload's temp file."""
+        settings = self._upload_policy_settings()
+        if settings is None:
+            return False
+        if os.path.basename(path).startswith(self._temp_prefix(settings)):
+            return True
+        return self._upload_registry().is_reserved(path)
+
+    def _filter_isolated_listing(self, path, listing):
+        if self._upload_policy_settings() is None:
+            return listing
+        return [
+            name
+            for name in listing
+            if not self._is_isolated_path(os.path.join(path, name))
+        ]
+
+    def _target_version(self, path, fs=None):
+        """Return a verifiable version snapshot for the target, or None."""
+        fs = fs or self.fs
+        try:
+            st = self.run_as_current_user(fs.lstat, path)
+        except FileNotFoundError:
+            return None
+        return (
+            st.st_dev,
+            st.st_ino,
+            st.st_size,
+            st.st_mtime_ns,
+            st.st_ctime_ns,
+            st.st_mode,
+        )
+
+    def _cleanup_isolated_upload(self, context):
+        if context.cleanup_done:
+            return
+        context.cleanup_done = True
+        try:
+            if context.fs.lexists(context.temp_path):
+                self.run_as_current_user(context.fs.remove, context.temp_path)
+        except (OSError, FilesystemError):
+            logger.warning(
+                "could not remove staged upload %r",
+                context.temp_path,
+                exc_info=True,
+            )
+        finally:
+            context.registry.release(context.temp_path)
+            if self._isolated_upload is context:
+                self._isolated_upload = None
+
+    def _create_isolated_upload(self, target_path, logical_name, cmd):
+        settings = self._upload_policy_settings()
+        validator, max_size, _ = settings
+        if validator is None:
+            raise UploadRejected(
+                "isolated upload policy has no configured validator"
+            )
+        if self._isolated_upload is not None:
+            raise UploadRejected("another upload is already in progress")
+
+        expected_version = self._target_version(target_path)
+        if self.run_as_current_user(self.fs.isdir, target_path):
+            raise UploadRejected("target is a directory")
+
+        fd = self.run_as_current_user(
+            self.fs.mkstemp,
+            prefix=self._temp_prefix(settings),
+            dir=os.path.dirname(target_path),
+            mode="wb",
+        )
+        context = UploadContext(
+            fs=self.fs,
+            registry=self._upload_registry(),
+            validator=validator,
+            temp_path=fd.name,
+            target_path=target_path,
+            logical_name=logical_name,
+            expected_version=expected_version,
+            max_size=max_size,
+        )
+        context.registry.reserve(fd.name)
+        self._isolated_upload = context
+        return context, fd
+
+    def _validate_isolated_upload(self, context):
+        try:
+            content = self.run_as_current_user(
+                context.fs.open, context.temp_path, "rb"
+            )
+        except (OSError, FilesystemError) as err:
+            raise UploadRejected("cannot open staged upload") from err
+        try:
+            accepted = self._invoke_upload_validator(
+                context.validator, content, context.logical_name
+            )
+        finally:
+            content.close()
+        if not accepted:
+            raise UploadRejected("validator rejected the upload")
+
+    def _invoke_upload_validator(self, validator, content, target):
+        if inspect.ismethod(validator):
+            try:
+                params = list(inspect.signature(validator).parameters.values())
+            except (TypeError, ValueError):
+                pass
+            else:
+                positional = [
+                    p
+                    for p in params
+                    if p.kind in (
+                        inspect.Parameter.POSITIONAL_ONLY,
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    )
+                ]
+                if len(positional) == 1:
+                    return validator.__func__(content, target)
+        return validator(content, target)
+
+    def _publish_isolated_upload(self, context):
+        registry = context.registry
+        with registry.target_lock(context.target_path):
+            current_version = self._target_version(
+                context.target_path, fs=context.fs
+            )
+            if current_version != context.expected_version:
+                raise UploadConflict(
+                    "target changed while the upload was in progress"
+                )
+            self.run_as_current_user(
+                context.fs.replace, context.temp_path, context.target_path
+            )
+        context.published = True
+        registry.release(context.temp_path)
+
+    def _control_channel_disconnected(self):
+        if self._closed or not self.connected:
+            return True
+        if is_ssl_sock(self.socket):
+            return False
+        try:
+            return self.socket.recv(1, socket.MSG_PEEK) == b""
+        except (BlockingIOError, InterruptedError):
+            return False
+        except OSError:
+            return True
+        except (TypeError, ValueError):
+            # SSL sockets may not support MSG_PEEK.
+            return False
+
+    def _finish_isolated_upload(self, context, transfer_finished, response):
+        """Validate/publish one finished DTP transfer.
+
+        Return ``(published, response)``.  The response can be None when
+        the upload was already aborted by ABOR or control disconnect.
+        """
+        if context.cleanup_done:
+            return context.published, response
+        try:
+            if (
+                context.aborted
+                or not transfer_finished
+                or self._control_channel_disconnected()
+            ):
+                context.aborted = True
+                self._cleanup_isolated_upload(context)
+                if response and response[0].startswith("226"):
+                    response = None
+                return False, response
+
+            try:
+                self._validate_isolated_upload(context)
+            except UploadRejected:
+                self._cleanup_isolated_upload(context)
+                return False, (
+                    "550 Upload rejected by validator.",
+                    logger.info,
+                )
+            except Exception:
+                logger.exception("isolated upload validator failed")
+                self._cleanup_isolated_upload(context)
+                return False, (
+                    "550 Upload rejected by validator.",
+                    logger.info,
+                )
+
+            try:
+                self._publish_isolated_upload(context)
+            except UploadConflict:
+                self._cleanup_isolated_upload(context)
+                return False, (
+                    "450 Target changed during upload; upload not published.",
+                    logger.warning,
+                )
+            except (OSError, FilesystemError) as err:
+                why = strerror(err)
+                self._cleanup_isolated_upload(context)
+                return False, (
+                    f"550 Could not publish upload: {why}.",
+                    logger.warning,
+                )
+            except Exception:
+                logger.exception("could not publish isolated upload")
+                self._cleanup_isolated_upload(context)
+                return False, (
+                    "550 Could not publish upload.",
+                    logger.warning,
+                )
+
+            self._cleanup_isolated_upload(context)
+            return True, ("226 Transfer complete.", logger.debug)
+        finally:
+            if self._isolated_upload is context:
+                self._isolated_upload = None
 
     # --- logging wrappers
 
@@ -1418,6 +1721,7 @@ class FTPHandler(AsyncChat):
             isdir = self.fs.isdir(path)
             if isdir:
                 listing = self.run_as_current_user(self.fs.listdir, path)
+                listing = self._filter_isolated_listing(path, listing)
                 # RFC 959 recommends the listing to be sorted.
                 listing.sort()
                 iterator = self.fs.format_list(path, listing)
@@ -1441,6 +1745,7 @@ class FTPHandler(AsyncChat):
         try:
             if self.fs.isdir(path):
                 listing = list(self.run_as_current_user(self.fs.listdir, path))
+                listing = self._filter_isolated_listing(path, listing)
             else:
                 # if path is a file we just list its name
                 self.fs.lstat(path)  # raise exc in case of problems
@@ -1511,6 +1816,7 @@ class FTPHandler(AsyncChat):
             why = strerror(err)
             self.respond(f"550 {why}.")
         else:
+            listing = self._filter_isolated_listing(path, listing)
             perms = self.authorizer.get_perms(self.username)
             iterator = self.fs.format_mlsx(
                 path, listing, perms, self._current_facts
@@ -1575,6 +1881,17 @@ class FTPHandler(AsyncChat):
         self._restart_position = 0
         if rest_pos:
             mode = "r+"
+
+        settings = self._upload_policy_settings()
+        if settings is not None:
+            if rest_pos:
+                self.respond("501 REST is not supported for isolated uploads.")
+                return
+            if "a" in mode:
+                self.respond("502 APPE is not supported for isolated uploads.")
+                return
+            return self._ftp_STOR_isolated(file, cmd)
+
         try:
             fd = self.run_as_current_user(self.fs.open, file, mode + "b")
         except (OSError, FilesystemError) as err:
@@ -1619,6 +1936,41 @@ class FTPHandler(AsyncChat):
             fd.close()
             raise
 
+    def _ftp_STOR_isolated(self, file, cmd):
+        logical_name = self.fs.fs2ftp(file)
+        try:
+            context, fd = self._create_isolated_upload(file, logical_name, cmd)
+        except UploadRejected as err:
+            why = str(err)
+            code = "450" if "in progress" in why else "550"
+            self.respond(f"{code} {why.capitalize()}.")
+            return
+        except (OSError, FilesystemError) as err:
+            self.respond(f"550 {strerror(err)}.")
+            return
+
+        try:
+            if self.data_channel is not None:
+                self.respond(
+                    "125 Data connection already open. Transfer starting."
+                )
+                self.data_channel.file_obj = fd
+                self.data_channel.upload_context = context
+                self.data_channel.enable_receiving(self._current_type, cmd)
+            else:
+                self.respond(
+                    "150 File status okay. About to open data connection."
+                )
+                self._in_dtp_queue = (fd, cmd, context)
+            return file
+        except Exception:
+            context.aborted = True
+            try:
+                fd.close()
+            finally:
+                self._cleanup_isolated_upload(context)
+            raise
+
     def ftp_STOU(self, line):
         """Store a file on the server with a unique name.
         On success return the file path, else None.
@@ -1644,6 +1996,10 @@ class FTPHandler(AsyncChat):
         else:
             basedir = self.fs.ftp2fs(self.fs.cwd)
             prefix = "ftpd."
+
+        if self._upload_policy_settings() is not None:
+            return self._ftp_STOU_isolated(basedir, prefix)
+
         try:
             fd = self.run_as_current_user(
                 self.fs.mkstemp, prefix=prefix, dir=basedir
@@ -1683,10 +2039,64 @@ class FTPHandler(AsyncChat):
             fd.close()
             raise
 
+    def _ftp_STOU_isolated(self, basedir, prefix):
+        for _ in range(10):
+            filename = prefix + os.urandom(8).hex()
+            target_path = os.path.join(basedir, filename)
+            if not self.fs.lexists(target_path):
+                break
+        else:
+            self.respond("450 No usable unique file name found.")
+            return
+
+        logical_name = self.fs.fs2ftp(target_path)
+        if self._is_isolated_path(target_path):
+            self.respond("550 Generated name is reserved for staging data.")
+            return
+        if not self.authorizer.has_perm(self.username, "w", target_path):
+            self.respond("550 Not enough privileges.")
+            return
+
+        try:
+            context, fd = self._create_isolated_upload(
+                target_path, logical_name, "STOU"
+            )
+        except UploadRejected as err:
+            why = str(err)
+            code = "450" if "in progress" in why else "550"
+            self.respond(f"{code} {why.capitalize()}.")
+            return
+        except (OSError, FilesystemError) as err:
+            self.respond(f"450 {strerror(err)}.")
+            return
+
+        try:
+            filename = os.path.basename(target_path)
+            if self.data_channel is not None:
+                self.respond(f"125 FILE: {filename}")
+                self.data_channel.file_obj = fd
+                self.data_channel.upload_context = context
+                self.data_channel.enable_receiving(self._current_type, "STOU")
+            else:
+                self.respond(f"150 FILE: {filename}")
+                self._in_dtp_queue = (fd, "STOU", context)
+            return filename
+        except Exception:
+            context.aborted = True
+            try:
+                fd.close()
+            finally:
+                self._cleanup_isolated_upload(context)
+            raise
+
     def ftp_APPE(self, file):
         """Append data to an existing file on the server.
         On success return the file path, else None.
         """
+        if self._upload_policy_settings() is not None:
+            self._restart_position = 0
+            self.respond("502 APPE is not supported for isolated uploads.")
+            return
         # watch for APPE preceded by REST, which makes no sense.
         if self._restart_position:
             self.respond("450 Can't APPE while REST request is pending.")
@@ -1710,6 +2120,17 @@ class FTPHandler(AsyncChat):
 
     def ftp_ABOR(self, line):
         """Abort the current data transfer."""
+        context = self._isolated_upload
+        if context is not None:
+            context.aborted = True
+            if self.data_channel is None:
+                if self._in_dtp_queue is not None:
+                    file = self._in_dtp_queue[0]
+                    self._in_dtp_queue = None
+                    if file is not None and not file.closed:
+                        file.close()
+                self._cleanup_isolated_upload(context)
+
         # ABOR received while no data channel exists
         if (
             self._dtp_acceptor is None
@@ -2174,6 +2595,7 @@ class FTPHandler(AsyncChat):
                 isdir = self.fs.isdir(path)
                 if isdir:
                     listing = self.run_as_current_user(self.fs.listdir, path)
+                    listing = self._filter_isolated_listing(path, listing)
                     if isinstance(listing, list):
                         # RFC 959 recommends the listing to be sorted.
                         listing.sort()
