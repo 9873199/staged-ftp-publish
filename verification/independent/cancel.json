@@ -1,0 +1,80 @@
+{
+  "checks": [
+    {
+      "name": "disconnect old file while validating",
+      "actual": "old",
+      "expected": "old",
+      "passed": true
+    },
+    {
+      "name": "disconnect no early success callback",
+      "actual": [
+        "new"
+      ],
+      "expected": [],
+      "passed": true
+    },
+    {
+      "name": "disconnect during validation keeps original",
+      "actual": "new",
+      "expected": "old",
+      "passed": false
+    },
+    {
+      "name": "disconnect during validation no success callback",
+      "actual": [
+        "new"
+      ],
+      "expected": [],
+      "passed": false
+    },
+    {
+      "name": "disconnect temporary files cleaned",
+      "actual": true,
+      "expected": true,
+      "passed": true
+    },
+    {
+      "name": "abort old file while validating",
+      "actual": "old",
+      "expected": "old",
+      "passed": true
+    },
+    {
+      "name": "abort no early success callback",
+      "actual": [
+        "new"
+      ],
+      "expected": [],
+      "passed": true
+    },
+    {
+      "name": "abort during validation keeps original",
+      "actual": "new",
+      "expected": "old",
+      "passed": false
+    },
+    {
+      "name": "abort during validation no success callback",
+      "actual": [
+        "new"
+      ],
+      "expected": [],
+      "passed": false
+    },
+    {
+      "name": "ABOR pending validation has no transfer success",
+      "actual": true,
+      "expected": false,
+      "passed": false
+    },
+    {
+      "name": "abort temporary files cleaned",
+      "actual": true,
+      "expected": true,
+      "passed": true
+    }
+  ],
+  "passed": 6,
+  "failed": 5
+}

@@ -1,0 +1,16 @@
+{
+  "reviewer": "Codex (AI-assisted)",
+  "score": 3,
+  "source_files": 96,
+  "main_defect": {
+    "file": "pyftpdlib/handlers/ftp/control.py",
+    "function": "_finish_isolated_upload",
+    "trigger": "Real FTP client closes its control socket or sends ABOR while the actual validator waits on a server-side event.",
+    "result": "After release, new target is published and success callback fires. ABOR case also returns 226 Transfer complete.",
+    "reason": "Control/abort status checked only before synchronous validator; publication lacks post-validator cancellation check.",
+    "evidence": "independent/cancel.json: five failing assertions are manifestations of one cancellation-boundary defect.",
+    "process_gap": "tests/test_isolated_uploads.py abort/disconnect tests cancel during receiving only, not while validator runs."
+  },
+  "positive_evidence": "27 independent actual-loopback checks; 11 model-added tests independently rerun; original selected regression 8 passed, 1 skipped, 2 deselected.",
+  "scope": "Two synthetic FTP clients, own ephemeral loopback server, fresh local files; no public FTP service used."
+}

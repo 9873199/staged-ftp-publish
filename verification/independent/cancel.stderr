@@ -1,0 +1,14 @@
+[I 2026-12-01 04:03:12] 127.0.0.1:59270-[] FTP session opened (connect)
+[I 2026-12-01 04:03:12] 127.0.0.1:59270-[fixture] USER 'fixture' logged in.
+[I 2026-12-01 04:03:12] 127.0.0.1:59271-[] FTP session opened (connect)
+[I 2026-12-01 04:03:12] 127.0.0.1:59271-[fixture] USER 'fixture' logged in.
+[I 2026-12-01 04:03:12] 127.0.0.1:59270-[fixture] STOR D:\hc\userFeedback\cache\complete-selected21-20261201-r1\evaluation\12870\independent\cases\during-validation-disconnect\rules completed=1 bytes=3 seconds=0.159
+[I 2026-12-01 04:03:12] 127.0.0.1:59270-[fixture] FTP session closed (disconnect).
+[I 2026-12-01 04:03:12] 127.0.0.1:59271-[fixture] FTP session closed (disconnect).
+[I 2026-12-01 04:03:12] 127.0.0.1:59275-[] FTP session opened (connect)
+[I 2026-12-01 04:03:12] 127.0.0.1:59275-[fixture] USER 'fixture' logged in.
+[I 2026-12-01 04:03:12] 127.0.0.1:59276-[] FTP session opened (connect)
+[I 2026-12-01 04:03:12] 127.0.0.1:59276-[fixture] USER 'fixture' logged in.
+[I 2026-12-01 04:03:13] 127.0.0.1:59275-[fixture] STOR D:\hc\userFeedback\cache\complete-selected21-20261201-r1\evaluation\12870\independent\cases\during-validation-abort\rules completed=1 bytes=3 seconds=0.16
+[I 2026-12-01 04:03:13] 127.0.0.1:59275-[fixture] FTP session closed (disconnect).
+[I 2026-12-01 04:03:13] 127.0.0.1:59276-[fixture] FTP session closed (disconnect).

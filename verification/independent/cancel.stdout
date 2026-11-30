@@ -1,0 +1,12 @@
+PASS disconnect old file while validating: old
+PASS disconnect no early success callback: []
+FAIL disconnect during validation keeps original: new
+FAIL disconnect during validation no success callback: ['new']
+PASS disconnect temporary files cleaned: True
+PASS abort old file while validating: old
+PASS abort no early success callback: []
+FAIL abort during validation keeps original: new
+FAIL abort during validation no success callback: ['new']
+FAIL ABOR pending validation has no transfer success: True
+PASS abort temporary files cleaned: True
+Summary: 6 passed, 5 failed

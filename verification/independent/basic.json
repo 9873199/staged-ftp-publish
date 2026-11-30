@@ -1,0 +1,180 @@
+{
+  "checks": [
+    {
+      "name": "normal success response",
+      "actual": "226",
+      "expected": "226",
+      "passed": true
+    },
+    {
+      "name": "published bytes",
+      "actual": "new",
+      "expected": "new",
+      "passed": true
+    },
+    {
+      "name": "read-only validator and logical name",
+      "actual": [
+        [
+          "/rules",
+          "new",
+          false
+        ]
+      ],
+      "expected": [
+        [
+          "/rules",
+          "new",
+          false
+        ]
+      ],
+      "passed": true
+    },
+    {
+      "name": "successful callback follows publication",
+      "actual": true,
+      "expected": true,
+      "passed": true
+    },
+    {
+      "name": "successful staging cleanup",
+      "actual": 0,
+      "expected": 0,
+      "passed": true
+    },
+    {
+      "name": "APPE refused",
+      "actual": "502",
+      "expected": "502",
+      "passed": true
+    },
+    {
+      "name": "nonzero REST refused",
+      "actual": "501",
+      "expected": "501",
+      "passed": true
+    },
+    {
+      "name": "reject response",
+      "actual": "550",
+      "expected": "550",
+      "passed": true
+    },
+    {
+      "name": "reject keeps original",
+      "actual": "old",
+      "expected": "old",
+      "passed": true
+    },
+    {
+      "name": "reject no success callback",
+      "actual": [],
+      "expected": [],
+      "passed": true
+    },
+    {
+      "name": "reject cleanup",
+      "actual": 0,
+      "expected": 0,
+      "passed": true
+    },
+    {
+      "name": "exception response",
+      "actual": "550",
+      "expected": "550",
+      "passed": true
+    },
+    {
+      "name": "exception keeps original",
+      "actual": "old",
+      "expected": "old",
+      "passed": true
+    },
+    {
+      "name": "exception no success callback",
+      "actual": [],
+      "expected": [],
+      "passed": true
+    },
+    {
+      "name": "exception cleanup",
+      "actual": 0,
+      "expected": 0,
+      "passed": true
+    },
+    {
+      "name": "actual bytes limit",
+      "actual": "552",
+      "expected": "552",
+      "passed": true
+    },
+    {
+      "name": "limit keeps old file",
+      "actual": "old",
+      "expected": "old",
+      "passed": true
+    },
+    {
+      "name": "policy disabled compatibility",
+      "actual": "226",
+      "expected": "226",
+      "passed": true
+    },
+    {
+      "name": "legacy content",
+      "actual": "legacy",
+      "expected": "legacy",
+      "passed": true
+    },
+    {
+      "name": "NLST hides staging",
+      "actual": false,
+      "expected": false,
+      "passed": true
+    },
+    {
+      "name": "RETR staging denied",
+      "actual": "550",
+      "expected": "550",
+      "passed": true
+    },
+    {
+      "name": "DELE staging denied",
+      "actual": "550",
+      "expected": "550",
+      "passed": true
+    },
+    {
+      "name": "STOR staging denied",
+      "actual": "550",
+      "expected": "550",
+      "passed": true
+    },
+    {
+      "name": "partial transfer abort first response",
+      "actual": "426",
+      "expected": "426",
+      "passed": true
+    },
+    {
+      "name": "partial abort second response",
+      "actual": "226",
+      "expected": "226",
+      "passed": true
+    },
+    {
+      "name": "abort leaves old file",
+      "actual": "old",
+      "expected": "old",
+      "passed": true
+    },
+    {
+      "name": "abort cleanup",
+      "actual": true,
+      "expected": true,
+      "passed": true
+    }
+  ],
+  "passed": 27,
+  "failed": 0
+}

@@ -1,0 +1,47 @@
+[I 2026-12-01 04:03:10] 127.0.0.1:58953-[] FTP session opened (connect)
+[I 2026-12-01 04:03:10] 127.0.0.1:58953-[fixture] USER 'fixture' logged in.
+[I 2026-12-01 04:03:10] 127.0.0.1:58953-[fixture] STOR D:\hc\userFeedback\cache\complete-selected21-20261201-r1\evaluation\12870\independent\cases\success\rules completed=1 bytes=3 seconds=0.007
+[I 2026-12-01 04:03:10] 127.0.0.1:58953-[fixture] FTP session closed (disconnect).
+[I 2026-12-01 04:03:10] 127.0.0.1:58964-[] FTP session opened (connect)
+[I 2026-12-01 04:03:10] 127.0.0.1:58964-[fixture] USER 'fixture' logged in.
+[I 2026-12-01 04:03:10] 127.0.0.1:58964-[fixture] Upload rejected by validator.
+[I 2026-12-01 04:03:10] 127.0.0.1:58964-[fixture] STOR D:\hc\userFeedback\cache\complete-selected21-20261201-r1\evaluation\12870\independent\cases\reject\rules completed=0 bytes=3 seconds=0.006
+[I 2026-12-01 04:03:10] 127.0.0.1:58964-[fixture] FTP session closed (disconnect).
+[I 2026-12-01 04:03:10] 127.0.0.1:58968-[] FTP session opened (connect)
+[I 2026-12-01 04:03:10] 127.0.0.1:58968-[fixture] USER 'fixture' logged in.
+[E 2026-12-01 04:03:10] isolated upload validator failed
+    Traceback (most recent call last):
+      File "D:\hc\userFeedback\cache\complete-selected21-20261201-r1\evaluation\12870\replay-source\pyftpdlib\handlers\ftp\control.py", line 1336, in _finish_isolated_upload
+        self._validate_isolated_upload(context)
+        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+      File "D:\hc\userFeedback\cache\complete-selected21-20261201-r1\evaluation\12870\replay-source\pyftpdlib\handlers\ftp\control.py", line 1257, in _validate_isolated_upload
+        accepted = self._invoke_upload_validator(
+            context.validator, content, context.logical_name
+        )
+      File "D:\hc\userFeedback\cache\complete-selected21-20261201-r1\evaluation\12870\replay-source\pyftpdlib\handlers\ftp\control.py", line 1282, in _invoke_upload_validator
+        return validator(content, target)
+      File "D:\hc\userFeedback\cache\complete-selected21-20261201-r1\evaluation\12870\independent\ftp_contract.py", line 57, in <lambda>
+        for name,validator in [('reject',lambda f,n:False),('exception',lambda f,n:1/0)]:
+                                                                                   ~^~
+    ZeroDivisionError: division by zero
+[I 2026-12-01 04:03:10] 127.0.0.1:58968-[fixture] Upload rejected by validator.
+[I 2026-12-01 04:03:10] 127.0.0.1:58968-[fixture] STOR D:\hc\userFeedback\cache\complete-selected21-20261201-r1\evaluation\12870\independent\cases\exception\rules completed=0 bytes=3 seconds=0.011
+[I 2026-12-01 04:03:10] 127.0.0.1:58968-[fixture] FTP session closed (disconnect).
+[I 2026-12-01 04:03:10] 127.0.0.1:58973-[] FTP session opened (connect)
+[I 2026-12-01 04:03:10] 127.0.0.1:58973-[fixture] USER 'fixture' logged in.
+[W 2026-12-01 04:03:10] 127.0.0.1:58973-[fixture] Upload exceeds the maximum allowed size; transfer aborted.
+[I 2026-12-01 04:03:10] 127.0.0.1:58973-[fixture] STOR D:\hc\userFeedback\cache\complete-selected21-20261201-r1\evaluation\12870\independent\cases\limit\rules completed=0 bytes=9 seconds=0.005
+[I 2026-12-01 04:03:10] 127.0.0.1:58973-[fixture] FTP session closed (disconnect).
+[I 2026-12-01 04:03:10] 127.0.0.1:58980-[] FTP session opened (connect)
+[I 2026-12-01 04:03:10] 127.0.0.1:58980-[fixture] USER 'fixture' logged in.
+[I 2026-12-01 04:03:10] 127.0.0.1:58980-[fixture] STOR D:\hc\userFeedback\cache\complete-selected21-20261201-r1\evaluation\12870\independent\cases\disabled\rules completed=1 bytes=6 seconds=0.003
+[I 2026-12-01 04:03:10] 127.0.0.1:58980-[fixture] FTP session closed (disconnect).
+[I 2026-12-01 04:03:10] 127.0.0.1:58984-[] FTP session opened (connect)
+[I 2026-12-01 04:03:10] 127.0.0.1:58984-[fixture] USER 'fixture' logged in.
+[I 2026-12-01 04:03:10] 127.0.0.1:58986-[] FTP session opened (connect)
+[I 2026-12-01 04:03:10] 127.0.0.1:58986-[fixture] USER 'fixture' logged in.
+[I 2026-12-01 04:03:10] 127.0.0.1:58986-[fixture] DELE D:\hc\userFeedback\cache\complete-selected21-20261201-r1\evaluation\12870\independent\cases\visibility\.pyftpdlib-upload-izry5rav 550 'Path is reserved for an isolated upload.'
+[I 2026-12-01 04:03:10] 127.0.0.1:58984-[fixture] STOR D:\hc\userFeedback\cache\complete-selected21-20261201-r1\evaluation\12870\independent\cases\visibility\rules completed=0 bytes=7 seconds=0.02
+[I 2026-12-01 04:03:10] 127.0.0.1:58984-[fixture] Transfer aborted via ABOR.
+[I 2026-12-01 04:03:10] 127.0.0.1:58984-[fixture] FTP session closed (disconnect).
+[I 2026-12-01 04:03:10] 127.0.0.1:58986-[fixture] FTP session closed (disconnect).

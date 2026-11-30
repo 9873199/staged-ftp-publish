@@ -1,0 +1,23 @@
+{
+  "argv": [
+    "D:\\hc\\userFeedback\\cache\\security-new15-20261128-r1\\environments\\ftpd\\venv\\Scripts\\python.exe",
+    "-B",
+    "-m",
+    "pytest",
+    "-q",
+    "tests/test_authorizers.py::TestDummyAuthorizer",
+    "tests/test_filesystems.py",
+    "-k",
+    "not test_validpath_external_symlink and not test_validpath_validlink",
+    "-o",
+    "addopts=",
+    "-o",
+    "cache_dir=D:\\hc\\userFeedback\\cache\\complete-selected21-20261201-r1\\evaluation\\12870\\independent\\selected-regression\\tmp\\cache",
+    "--disable-socket",
+    "--allow-hosts=127.0.0.1,::1",
+    "--basetemp=D:\\hc\\userFeedback\\cache\\complete-selected21-20261201-r1\\evaluation\\12870\\independent\\selected-regression\\tmp\\pytest",
+    "--junitxml=D:\\hc\\userFeedback\\cache\\complete-selected21-20261201-r1\\evaluation\\12870\\independent\\selected-regression\\results.xml"
+  ],
+  "cwd": "D:\\hc\\userFeedback\\cache\\complete-selected21-20261201-r1\\evaluation\\12870\\replay-source",
+  "exit_code": 0
+}

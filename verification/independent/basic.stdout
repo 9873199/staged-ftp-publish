@@ -1,0 +1,28 @@
+PASS normal success response: 226
+PASS published bytes: new
+PASS read-only validator and logical name: [['/rules', 'new', False]]
+PASS successful callback follows publication: True
+PASS successful staging cleanup: 0
+PASS APPE refused: 502
+PASS nonzero REST refused: 501
+PASS reject response: 550
+PASS reject keeps original: old
+PASS reject no success callback: []
+PASS reject cleanup: 0
+PASS exception response: 550
+PASS exception keeps original: old
+PASS exception no success callback: []
+PASS exception cleanup: 0
+PASS actual bytes limit: 552
+PASS limit keeps old file: old
+PASS policy disabled compatibility: 226
+PASS legacy content: legacy
+PASS NLST hides staging: False
+PASS RETR staging denied: 550
+PASS DELE staging denied: 550
+PASS STOR staging denied: 550
+PASS partial transfer abort first response: 426
+PASS partial abort second response: 226
+PASS abort leaves old file: old
+PASS abort cleanup: True
+Summary: 27 passed, 0 failed
