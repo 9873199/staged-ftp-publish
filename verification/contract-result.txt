@@ -1,0 +1,28 @@
+.........F                                                               [100%]
+================================== FAILURES ===================================
+_______ test_control_eof_observable_during_validation_must_not_publish ________
+
+tmp_path = WindowsPath('D:/hc/userFeedback/cache/midnight30-20261203-r1/verification/12870/contract-r1/tmp/pytest/test_control_eof_observable_du0')
+
+    def test_control_eof_observable_during_validation_must_not_publish(tmp_path):
+     root=tmp_path/'root';root.mkdir();(root/'rules').write_bytes(b'old');entered=threading.Event();release=threading.Event();returned=threading.Event()
+     def validate(stream,logical):
+      assert stream.read()==b'new';entered.set();assert release.wait(3);returned.set();return True
+     policy=ObservedPolicy(validate)
+     try:
+      with live_server(root,policy) as (client,instances,received):
+       a=client();data=a.transfercmd('STOR rules');data.sendall(b'new');data.close();assert entered.wait(2);assert len(instances)==1;a.sock.shutdown(socket.SHUT_RDWR);a.close()
+       # Non-consuming observation of this fixture's own accepted socket proves EOF exists before validation returns.
+       assert wait_for(lambda:instances[0].socket.recv(1,socket.MSG_PEEK)==b'')
+>      release.set();assert returned.wait(2);assert wait_for(lambda:policy.published.is_set() or policy.discarded.is_set());assert (root/'rules').read_bytes()==b'old','Disconnected control channel published staged contents after EOF was already observable';assert not received;assert not temps(root)
+                                                                                                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E      AssertionError: Disconnected control channel published staged contents after EOF was already observable
+E      assert b'new' == b'old'
+E        
+E        At index 0 diff: b'n' != b'o'
+E        Use -v to get more diff
+
+..\..\contract_r1_test.py:113: AssertionError
+=========================== short test summary info ===========================
+FAILED ..\..\contract_r1_test.py::test_control_eof_observable_during_validation_must_not_publish
+1 failed, 9 passed in 2.64s

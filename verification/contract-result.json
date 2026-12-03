@@ -1,0 +1,12 @@
+{
+  "exit_code": 1,
+  "junit": {
+    "tests": 10,
+    "errors": 0,
+    "failures": 1,
+    "skipped": 0
+  },
+  "source_hashes_unchanged": true,
+  "independent_fixture": true,
+  "network": "Own loopback FTP server only"
+}
