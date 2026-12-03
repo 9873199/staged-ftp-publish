@@ -238,6 +238,18 @@ Control connection
 
     *New in version 1.5.0*
 
+  .. data:: quarantine_policy
+
+     Optional :class:`pyftpdlib.quarantine.QuarantinePolicy` instance
+     enabling the quarantine (staging) upload policy.  When ``None``
+     (the default) ``STOR``/``APPE``/``STOU`` write directly to their
+     destination and the classic behavior is preserved.  A policy can
+     also be attached to the :class:`~pyftpdlib.servers.FTPServer`
+     instance as ``server.quarantine_policy``; the handler class/instance
+     attribute takes precedence.  See :ref:`quarantine-upload-policy`.
+
+     *New in version 2.2.1*
+
   Follows a list of callback methods that can be overridden in a subclass. For
   blocking operations read the FAQ on how to run time consuming tasks.
 
@@ -295,6 +307,124 @@ Control connection
     aborted by client). *file* is the absolute path of that file.
 
     *New in version 0.6.0*
+
+.. _quarantine-upload-policy:
+
+Quarantine upload policy
+------------------------
+
+.. versionadded:: 2.2.1
+
+By default ``STOR`` writes directly to the destination file and the
+final ``226`` reply (and the ``on_file_received()`` callback) is emitted
+as soon as the data channel closes.  For deployments where externally
+uploaded rule files must be validated before they appear in the formal
+directory, pyftpdlib provides an optional quarantine (staging) policy,
+:class:`pyftpdlib.quarantine.QuarantinePolicy`.
+
+Assign a policy instance to the ``quarantine_policy`` attribute of an
+:class:`~pyftpdlib.handlers.FTPHandler` subclass (or to the
+``quarantine_policy`` attribute of the
+:class:`~pyftpdlib.servers.FTPServer` instance) to enable it:
+
+.. code-block:: python
+
+    from pyftpdlib.authorizers import DummyAuthorizer
+    from pyftpdlib.handlers import FTPHandler
+    from pyftpdlib.quarantine import QuarantinePolicy
+    from pyftpdlib.servers import FTPServer
+
+
+    def validate_rule(stream, logical_name):
+        data = stream.read()  # read-only staged content
+        if b"FORBIDDEN" in data:
+            return False  # explicit rejection -> 550, temp removed
+        if not data.startswith(b"# RULE"):
+            raise ValueError("bad rule header")  # validator error -> 550
+        return True  # accepted -> version check + atomic publish
+
+
+    policy = QuarantinePolicy(validate_rule, max_bytes=1_000_000)
+
+    authorizer = DummyAuthorizer()
+    authorizer.add_user("ruleuser", "secret", "/srv/rules",
+                        perm="elradfmwMT")
+
+
+    class Handler(FTPHandler):
+        quarantine_policy = policy
+
+
+    Handler.authorizer = authorizer
+    server = FTPServer(("127.0.0.1", 2121), Handler)
+    server.serve_forever()
+
+When the policy is enabled the upload flow is:
+
+- ``STOR`` (and ``STOU``) first writes to a hidden, randomly named
+  temporary file created in the *same directory* as the logical target,
+  so publication is an atomic ``os.replace`` on a single filesystem.
+  Staging names use the ``.pyftpd-quarantine-`` prefix and ``.tmp``
+  suffix; they are filtered from ``LIST``/``NLST``/``MLSD``/``STAT``
+  output, and direct ``RETR``/``DELE``/``LIST``/``STOR`` (as well as
+  rename and metadata commands) targeting a staging name are rejected
+  with ``550``.
+- After the data channel ends normally the configured validator is
+  invoked with a fresh read-only binary file object positioned at the
+  start of the staged content and the logical (virtual, ``/``-separated)
+  target name (for example ``"/rules/rule.xml"``).  Returning a falsey
+  value or raising :class:`~pyftpdlib.quarantine.QuarantineRejected`
+  rejects the upload; any other validator exception is treated as a
+  validation failure.
+- Only after the validator accepts does the policy run a per-target
+  version/fingerprint check and atomically publish the temp file over
+  the target.  The final ``226`` reply is sent, and
+  ``on_file_received()`` is invoked with the *logical target path*, only
+  after the publish has succeeded.
+- Validator rejection, validator exception, write failure (including the
+  ``max_bytes`` cap, reported as ``426``), ``ABOR``, control-connection
+  drop and publish/version failure all leave the previously published
+  target untouched and remove that transfer's staging data.
+- ``APPE`` and ``REST`` with a non-zero offset are explicitly rejected
+  with ``550`` while the policy is enabled; whole-file ``STOR`` is the
+  only supported upload path (the policy never pretends that append or
+  resume can be made atomic).
+- Concurrent uploads to the same target are checked and published under
+  a per-target lock with a monotonic version counter and a filesystem
+  fingerprint.  A session whose baseline version no longer matches at
+  commit time receives a ``450`` version conflict and its staging file
+  is discarded; a file another session just published is never silently
+  overwritten.  Locks are keyed by target path, so uploads to different
+  files are never serialized by the policy.
+
+The policy exposes observability hooks that can be overridden in a
+subclass: ``on_upload_started``, ``on_validation_passed``,
+``on_validation_rejected``, ``on_validator_error``, ``on_published``,
+``on_conflict``, ``on_aborted`` and ``on_discarded``.  It also provides
+``target_version()``, ``active_temp_paths()`` and ``version_snapshot()``
+for inspection.  A runnable end-to-end proof using a loopback-only
+server and two FTP clients -- covering success, race conflict,
+validation failure, mid-transfer ``ABOR``, control-connection drop and
+the byte limit -- is shipped as ``demo/quarantine_upload_demo.py``
+(run it with ``python demo/quarantine_upload_demo.py``).
+
+When ``quarantine_policy`` is ``None`` (the default) all the classic
+direct-write behavior and response ordering are preserved unchanged.
+
+.. class:: pyftpdlib.quarantine.QuarantinePolicy(validator=None, *, max_bytes=None, temp_prefix='.pyftpd-quarantine-', temp_suffix='.tmp')
+
+  Optional quarantine upload policy shared by all handler sessions of a
+  server.  ``validator`` is a callable
+  ``validator(read_only_binary_file, logical_target_name)``; ``max_bytes``
+  is an optional integer (or a callable taking the logical target name)
+  capping the number of bytes actually written to the staging file.
+  The policy is thread-safe for the multi-threaded server model.
+
+.. exception:: pyftpdlib.quarantine.QuarantineConflict
+
+  Raised at commit time when the target version/fingerprint changed
+  between upload start and publish; the handler maps it to a ``450``
+  reply and discards the staging file.
 
 Data connection
 ===============

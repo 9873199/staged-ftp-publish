@@ -269,6 +269,7 @@ def reset_server_opts():
         klass.auth_failed_timeout = 0.001
         klass.authorizer = DummyAuthorizer()
         klass.banner = "pyftpdlib ready."
+        klass.quarantine_policy = None
         klass.masquerade_address = None
         klass.masquerade_address_map = {}
         klass.max_login_attempts = 3

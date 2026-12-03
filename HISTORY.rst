@@ -8,6 +8,20 @@ Version: 2.2.1 - (IN DEVELOPMENT)
 * 686: distribute wheel binaries, not only .tar.gz.
 * 689: Fix file existence check for certificate files
 * Add a SECURITY.md mechanism to report critical vulnerabilities.
+* Add an optional quarantine (staging) upload policy
+  (``pyftpdlib.quarantine.QuarantinePolicy``, assignable to
+  ``FTPHandler.quarantine_policy`` or ``FTPServer.quarantine_policy``):
+  ``STOR``/``STOU`` are first written to a hidden same-directory temp
+  file, validated by a user-supplied validator receiving read-only
+  content and the logical target name, and only then atomically
+  published; the ``226`` reply and ``on_file_received`` fire after the
+  publish.  Rejection, validator errors, write/limit failures, ``ABOR``
+  and control-connection drops preserve the existing target and remove
+  staging data; ``APPE`` and non-zero ``REST`` are rejected while the
+  policy is active; concurrent same-target uploads get verifiable
+  per-target version-conflict handling without a global lock; temp
+  names are hidden from listings and rejected on direct FTP access.
+  See ``demo/quarantine_upload_demo.py`` for a two-client proof.
 
 **Bug fixes**
 

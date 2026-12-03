@@ -28,6 +28,9 @@ from pyftpdlib.filesystems import AbstractedFS
 from pyftpdlib.ioloop import AsyncChat
 from pyftpdlib.log import debug
 from pyftpdlib.log import logger
+from pyftpdlib.quarantine import QuarantineConflict
+from pyftpdlib.quarantine import QuarantineRejected
+from pyftpdlib.quarantine import QuarantineValidatorError
 from pyftpdlib.utils import has_dualstack_ipv6
 from pyftpdlib.utils import is_ssl_sock
 from pyftpdlib.utils import strerror
@@ -443,6 +446,15 @@ class FTPHandler(AsyncChat):
     log_prefix = "%(remote_ip)s:%(remote_port)s-[%(username)s]"
     auth_failed_timeout = 3
 
+    # Optional quarantine (staging) upload policy.  When None (the
+    # default) STOR/APPE/STOU write directly to their destination and
+    # the classic behaviour is preserved.  Assign a
+    # pyftpdlib.quarantine.QuarantinePolicy instance to stage uploads in a
+    # hidden same-directory temp file, validate the content and publish
+    # atomically only after acceptance.  A policy can also be attached to
+    # the FTPServer instance as ``server.quarantine_policy``.
+    quarantine_policy = None
+
     def __init__(self, conn, server, ioloop=None):
         """Initialize the command channel.
 
@@ -478,6 +490,7 @@ class FTPHandler(AsyncChat):
         self._current_facts = ["type", "perm", "size", "modify"]
         self._rnfr = None
         self._idler = None
+        self._quarantine_session = None
         self._log_debug = (
             logging.getLogger("pyftpdlib").getEffectiveLevel() <= logging.DEBUG
         )
@@ -786,6 +799,25 @@ class FTPHandler(AsyncChat):
                     self.log_cmd(cmd, arg, 550, msg)
                     return
 
+                # With the quarantine policy enabled, staging temp
+                # files are never directly addressable by any FTP command
+                # (LIST/RETR/DELE/STOR/RNFR/...).  Directory listings are
+                # filtered separately in the ftp_LIST/NLST/MLSD/STAT
+                # methods.
+                quarantine_policy = self.get_quarantine_policy()
+                if (
+                    quarantine_policy is not None
+                    and quarantine_policy.is_protected_path(arg)
+                ):
+                    line = self.fs.fs2ftp(arg)
+                    msg = (
+                        f"{line!r} is a quarantine staging file and is not "
+                        "accessible through FTP"
+                    )
+                    self.respond(f"550 {msg}.")
+                    self.log_cmd(cmd, arg, 550, msg)
+                    return
+
             # check permission
             perm = self.proto_cmds[cmd]["perm"]
             if perm is not None and cmd != "STOU":
@@ -842,10 +874,28 @@ class FTPHandler(AsyncChat):
             if self._in_dtp_queue is not None:
                 file = self._in_dtp_queue[0]
                 if file is not None:
-                    file.close()
+                    qsession = getattr(file, "quarantine_session", None)
+                    if qsession is not None:
+                        try:
+                            qsession.policy.cleanup_session(
+                                qsession,
+                                reason=(
+                                    "control connection closed before "
+                                    "data channel connected"
+                                ),
+                                handler=self,
+                            )
+                        except Exception:
+                            logger.critical(
+                                "quarantine cleanup on close failed",
+                                exc_info=True,
+                            )
+                    else:
+                        file.close()
 
             del self._out_dtp_queue
             del self._in_dtp_queue
+            self._quarantine_session = None
 
             if self._idler is not None and not self._idler.cancelled:
                 self._idler.cancel()
@@ -986,6 +1036,135 @@ class FTPHandler(AsyncChat):
                 self.timeout, self.handle_timeout, _errback=self.handle_error
             )
 
+    # --- quarantine upload policy
+
+    def get_quarantine_policy(self):
+        """Return the configured :class:`QuarantinePolicy` or None.
+
+        The handler class/instance attribute takes precedence; otherwise
+        a policy attached to the server is used.
+        """
+        policy = getattr(self, "quarantine_policy", None)
+        if policy is not None:
+            return policy
+        return getattr(self.server, "quarantine_policy", None)
+
+    def _quarantine_reply(self, code, message, logfun=logger.info):
+        """Send a quarantine terminal reply unless the control channel
+        is already gone (e.g. the client disconnected)."""
+        if not self._closed:
+            self.respond(f"{code} {message}", logfun=logfun)
+
+    def _finish_quarantine_dtp(self, dtp, session):
+        """Terminal processing for a quarantined receive, invoked by
+        ``DTPHandler.close()`` instead of its default 226/callback path.
+
+        For a normally completed data channel this runs the validator,
+        the version check and the atomic publish; the 226 reply and
+        ``on_file_received`` happen only after a successful publish.
+        For an abnormal end (ABOR, write/limit error, timeout or
+        control-connection drop) the staging data is removed and the
+        original target is left untouched.
+        """
+        policy = session.policy
+        try:
+            if dtp.transfer_finished:
+                try:
+                    version = policy.commit_upload(session, handler=self)
+                except QuarantineRejected as err:
+                    policy.discard_session(
+                        session, reason=err.reason, handler=self
+                    )
+                    self._quarantine_reply(
+                        550,
+                        f"Quarantine validation failed: {err.reason}.",
+                        logfun=logger.warning,
+                    )
+                except QuarantineValidatorError:
+                    logger.error(
+                        "quarantine validator failed for %r",
+                        session.logical_name,
+                        exc_info=True,
+                    )
+                    policy.discard_session(
+                        session, reason="validator exception", handler=self
+                    )
+                    self._quarantine_reply(
+                        550,
+                        "Quarantine validation error; file rejected.",
+                        logfun=logger.warning,
+                    )
+                except QuarantineConflict as err:
+                    policy.discard_session(
+                        session, reason="version conflict", handler=self
+                    )
+                    self._quarantine_reply(
+                        450,
+                        f"Quarantine upload conflict: {err}.",
+                        logfun=logger.warning,
+                    )
+                except OSError as err:
+                    policy.discard_session(
+                        session, reason=f"publish error: {err}", handler=self
+                    )
+                    self._quarantine_reply(
+                        550,
+                        f"Quarantine publish failed: {strerror(err)}.",
+                        logfun=logger.warning,
+                    )
+                else:
+                    self.log_transfer(
+                        cmd=dtp.cmd or "STOR",
+                        filename=session.target_path,
+                        receive=True,
+                        completed=True,
+                        elapsed=round(dtp.get_elapsed_time(), 3),
+                        bytes=dtp.get_transmitted_bytes(),
+                    )
+                    # Publish already succeeded; only now announce 226
+                    # and fire the success callback with the logical target.
+                    self._quarantine_reply(
+                        226,
+                        "Transfer complete; file validated and published "
+                        f"as {session.logical_name} (version {version}).",
+                    )
+                    self.on_file_received(session.target_path)
+            else:
+                # ABOR, write/byte-limit failure, data timeout or control
+                # connection drop: never publish, always remove staging.
+                resp = dtp._resp
+                reason = "transfer ended before completion"
+                if resp:
+                    reason = resp[0]
+                policy.cleanup_session(session, reason=reason, handler=self)
+                self.log_transfer(
+                    cmd=dtp.cmd or "STOR",
+                    filename=session.tmp_path,
+                    receive=True,
+                    completed=False,
+                    elapsed=round(dtp.get_elapsed_time(), 3),
+                    bytes=dtp.get_transmitted_bytes(),
+                )
+                self.on_incomplete_file_received(session.tmp_path)
+                if resp:
+                    self._quarantine_reply(
+                        resp[0][:3], resp[0][4:], logfun=resp[1]
+                    )
+        except Exception:
+            # Last-resort guard: a finalization bug must never leave a
+            # staging file behind or stall the session close.
+            logger.critical("quarantine finalization failed", exc_info=True)
+            try:
+                policy.cleanup_session(
+                    session, reason="finalization error", handler=self
+                )
+            except Exception:
+                logger.critical("quarantine cleanup failed", exc_info=True)
+        finally:
+            if self._quarantine_session is session:
+                self._quarantine_session = None
+            self._on_dtp_close()
+
     # --- utility
 
     def push(self, data):
@@ -1052,6 +1231,18 @@ class FTPHandler(AsyncChat):
                 self.data_channel.close()
                 self.data_channel = None
 
+        # A queued (not yet connected) quarantine upload must not survive
+        # the account flush as an orphaned staging file.
+        if self._in_dtp_queue is not None:
+            queued_file = self._in_dtp_queue[0]
+            qsession = getattr(queued_file, "quarantine_session", None)
+            if qsession is not None:
+                qsession.policy.cleanup_session(
+                    qsession, reason="REIN/account flush", handler=self
+                )
+                if self._quarantine_session is qsession:
+                    self._quarantine_session = None
+
         username = self.username
         if self.authenticated and username:
             self.on_logout(username)
@@ -1065,6 +1256,7 @@ class FTPHandler(AsyncChat):
         self._in_dtp_queue = None
         self._rnfr = None
         self._out_dtp_queue = None
+        self._quarantine_session = None
 
     def run_as_current_user(self, function, *args, **kwargs):
         """Execute a function impersonating the current logged-in user."""
@@ -1420,6 +1612,9 @@ class FTPHandler(AsyncChat):
                 listing = self.run_as_current_user(self.fs.listdir, path)
                 # RFC 959 recommends the listing to be sorted.
                 listing.sort()
+                quarantine_policy = self.get_quarantine_policy()
+                if quarantine_policy is not None:
+                    listing = quarantine_policy.filter_listing(listing)
                 iterator = self.fs.format_list(path, listing)
             else:
                 basedir, filename = os.path.split(path)
@@ -1452,6 +1647,9 @@ class FTPHandler(AsyncChat):
             if listing:
                 # RFC 959 recommends the listing to be sorted.
                 listing.sort()
+                quarantine_policy = self.get_quarantine_policy()
+                if quarantine_policy is not None:
+                    listing = quarantine_policy.filter_listing(listing)
                 data = "\r\n".join(listing) + "\r\n"
             data = data.encode(self.encoding, self.unicode_errors)
             self.push_dtp_data(data, cmd="NLST")
@@ -1512,6 +1710,9 @@ class FTPHandler(AsyncChat):
             self.respond(f"550 {why}.")
         else:
             perms = self.authorizer.get_perms(self.username)
+            quarantine_policy = self.get_quarantine_policy()
+            if quarantine_policy is not None:
+                listing = quarantine_policy.filter_listing(listing)
             iterator = self.fs.format_mlsx(
                 path, listing, perms, self._current_facts
             )
@@ -1573,6 +1774,19 @@ class FTPHandler(AsyncChat):
         cmd = "APPE" if "a" in mode else "STOR"
         rest_pos = self._restart_position
         self._restart_position = 0
+        quarantine_policy = self.get_quarantine_policy()
+        if quarantine_policy is not None:
+            # Under the quarantine policy every upload is staged to a
+            # hidden same-directory temp file and atomically published;
+            # append/resume cannot provide those guarantees and are
+            # rejected at the command level (see ftp_APPE/ftp_REST).
+            if rest_pos or "a" in mode:
+                self.respond(
+                    "550 Append/resume (APPE/REST) is not supported under "
+                    "the quarantine upload policy; use STOR."
+                )
+                return
+            return self._stor_quarantine(file, quarantine_policy, cmd)
         if rest_pos:
             mode = "r+"
         try:
@@ -1619,6 +1833,45 @@ class FTPHandler(AsyncChat):
             fd.close()
             raise
 
+    def _stor_quarantine(self, target, policy, cmd):
+        """Stage a STOR upload through ``policy``.
+
+        Creates the hidden same-directory temp file, stores the session
+        on the handler and wires the temp file object into the DTP
+        queue / already-open data channel.  The final reply and the
+        success callback are handled by
+        :meth:`_finish_quarantine_dtp` after validation and publish.
+        """
+        logical_name = self.fs.fs2ftp(target)
+        try:
+            session = policy.begin_upload(self, target, logical_name)
+        except (OSError, FilesystemError) as err:
+            why = strerror(err)
+            self.respond(f"550 {why}.")
+            return
+        self._quarantine_session = session
+        fd = session.temp_file
+
+        try:
+            if self.data_channel is not None:
+                self.respond(
+                    "125 Data connection already open. Transfer starting."
+                )
+                self.data_channel.file_obj = fd
+                self.data_channel.enable_receiving(self._current_type, cmd)
+            else:
+                self.respond(
+                    "150 File status okay. About to open data connection."
+                )
+                self._in_dtp_queue = (fd, cmd)
+        except Exception:
+            policy.cleanup_session(
+                session, reason="failed to arm data channel", handler=self
+            )
+            self._quarantine_session = None
+            raise
+        return target
+
     def ftp_STOU(self, line):
         """Store a file on the server with a unique name.
         On success return the file path, else None.
@@ -1637,6 +1890,10 @@ class FTPHandler(AsyncChat):
         if self._restart_position:
             self.respond("450 Can't STOU while REST request is pending.")
             return
+
+        quarantine_policy = self.get_quarantine_policy()
+        if quarantine_policy is not None:
+            return self._stou_quarantine(line, quarantine_policy)
 
         if line:
             basedir, prefix = os.path.split(self.fs.ftp2fs(line))
@@ -1683,10 +1940,81 @@ class FTPHandler(AsyncChat):
             fd.close()
             raise
 
+    def _stou_quarantine(self, line, policy):
+        """Quarantine-aware STOU: reserve a unique logical target name,
+        stage the upload through the policy and publish atomically.
+        """
+        if line:
+            basedir, prefix = os.path.split(self.fs.ftp2fs(line))
+            prefix += "."
+        else:
+            basedir = self.fs.ftp2fs(self.fs.cwd)
+            prefix = "ftpd."
+
+        # Reserve the unique logical target name with mkstemp and then
+        # remove the empty reservation so the target only comes into
+        # existence via the atomic publish.
+        try:
+            holder = self.run_as_current_user(
+                self.fs.mkstemp, prefix=prefix, dir=basedir
+            )
+        except (OSError, FilesystemError) as err:
+            if getattr(err, "errno", -1) == errno.EEXIST:
+                why = "No usable unique file name found"
+            else:
+                why = strerror(err)
+            self.respond(f"450 {why}.")
+            return
+        target_path = holder.name
+        try:
+            holder.close()
+            self.run_as_current_user(self.fs.remove, target_path)
+        except (OSError, FilesystemError):
+            pass
+
+        if not self.authorizer.has_perm(self.username, "w", target_path):
+            self.respond("550 Not enough privileges.")
+            return
+
+        filename = os.path.basename(target_path)
+        try:
+            session = policy.begin_upload(
+                self, target_path, self.fs.fs2ftp(target_path)
+            )
+        except (OSError, FilesystemError) as err:
+            self.respond(f"450 {strerror(err)}.")
+            return
+        self._quarantine_session = session
+        fd = session.temp_file
+
+        try:
+            if self.data_channel is not None:
+                self.respond(f"125 FILE: {filename}")
+                self.data_channel.file_obj = fd
+                self.data_channel.enable_receiving(self._current_type, "STOU")
+            else:
+                self.respond(f"150 FILE: {filename}")
+                self._in_dtp_queue = (fd, "STOU")
+        except Exception:
+            policy.cleanup_session(
+                session, reason="failed to arm data channel", handler=self
+            )
+            self._quarantine_session = None
+            raise
+        return filename
+
     def ftp_APPE(self, file):
         """Append data to an existing file on the server.
         On success return the file path, else None.
         """
+        if self.get_quarantine_policy() is not None:
+            # Atomic quarantine publishing replaces the whole target;
+            # append semantics cannot be staged/published atomically.
+            self.respond(
+                "550 APPE is not supported with the quarantine upload "
+                "policy; issue STOR to replace the file atomically."
+            )
+            return
         # watch for APPE preceded by REST, which makes no sense.
         if self._restart_position:
             self.respond("450 Can't APPE while REST request is pending.")
@@ -1705,6 +2033,14 @@ class FTPHandler(AsyncChat):
         except (ValueError, OverflowError):
             self.respond("501 Invalid parameter.")
         else:
+            if marker != 0 and self.get_quarantine_policy() is not None:
+                # Non-zero REST resumes a partial transfer; the quarantine
+                # policy only supports whole-file atomic replacement.
+                self.respond(
+                    "550 REST resume at non-zero offset is not supported "
+                    "with the quarantine upload policy; issue STOR."
+                )
+                return
             self.respond(f"350 Restarting at position {marker}.")
             self._restart_position = marker
 
@@ -1726,6 +2062,20 @@ class FTPHandler(AsyncChat):
             ):
                 self._shutdown_connecting_dtp()
                 resp = "225 ABOR command successful; data channel closed."
+                # ABOR cancelled a STOR whose data channel had not
+                # connected yet: release and remove its staging file.
+                if self._in_dtp_queue is not None:
+                    queued_file = self._in_dtp_queue[0]
+                    qsession = getattr(queued_file, "quarantine_session", None)
+                    if qsession is not None:
+                        qsession.policy.cleanup_session(
+                            qsession,
+                            reason="ABOR before data channel connected",
+                            handler=self,
+                        )
+                        self._in_dtp_queue = None
+                        if self._quarantine_session is qsession:
+                            self._quarantine_session = None
 
             # If a data transfer is in progress the server must first
             # close the data connection, returning a 426 reply to
@@ -2177,6 +2527,9 @@ class FTPHandler(AsyncChat):
                     if isinstance(listing, list):
                         # RFC 959 recommends the listing to be sorted.
                         listing.sort()
+                    quarantine_policy = self.get_quarantine_policy()
+                    if quarantine_policy is not None:
+                        listing = quarantine_policy.filter_listing(listing)
                     iterator = self.fs.format_list(path, listing)
                 else:
                     basedir, filename = os.path.split(path)

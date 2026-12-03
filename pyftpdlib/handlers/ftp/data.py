@@ -328,7 +328,14 @@ class DTPHandler(AsyncChat):
         # an error could occur in case we fail reading / writing
         # from / to file (e.g. file system gets full)
         except _FileReadWriteError as err:
-            error = strerror(err.errno)
+            # _FileReadWriteError wraps the original OSError as its
+            # argument/cause; the wrapper itself does not always carry
+            # errno, so prefer the root cause's message.
+            cause = err.__cause__
+            if isinstance(cause, OSError) and cause.errno is not None:
+                error = cause.strerror or strerror(cause.errno)
+            else:
+                error = strerror(err.errno)
         except Exception:
             # some other exception occurred;  we don't want to provide
             # confidential error messages
@@ -384,11 +391,23 @@ class DTPHandler(AsyncChat):
             if self.file_obj is not None and not self.file_obj.closed:
                 self.file_obj.close()
 
+            if self._idler is not None and not self._idler.cancelled:
+                self._idler.cancel()
+
+            # Quarantine uploads own their terminal reply, validation,
+            # atomic publish and success callback via the command channel.
+            qsession = (
+                getattr(self.file_obj, "quarantine_session", None)
+                if self.receive
+                else None
+            )
+            if qsession is not None:
+                self.cmd_channel._finish_quarantine_dtp(self, qsession)
+                return
+
             if self._resp:
                 self.cmd_channel.respond(self._resp[0], logfun=self._resp[1])
 
-            if self._idler is not None and not self._idler.cancelled:
-                self._idler.cancel()
             if self.file_obj is not None:
                 filename = self.file_obj.name
                 elapsed_time = round(self.get_elapsed_time(), 3)
